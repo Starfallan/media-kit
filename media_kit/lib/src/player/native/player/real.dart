@@ -85,6 +85,12 @@ class NativePlayer extends PlatformPlayer {
     return player;
   }
 
+  /// Notifies when playback is reinitialized, including after seeking.
+  /// Closed when this player is disposed.
+  Stream<void> get playbackRestart => _playbackRestartController.stream;
+
+  final _playbackRestartController = StreamController<void>.broadcast();
+
   @pragma("vm:prefer-inline")
   void throwIfDisposed() {
     if (disposed) {
@@ -110,7 +116,10 @@ class NativePlayer extends PlatformPlayer {
 
     disposed = true;
 
-    await super.dispose();
+    await Future.wait([
+      super.dispose(),
+      _playbackRestartController.close(),
+    ]);
 
     if (kDebugMode) NativeReferenceHolder.remove(ctx);
     Initializer.dispose(ctx);
@@ -1175,6 +1184,10 @@ class NativePlayer extends PlatformPlayer {
         } else {
           completer.complete(event.ref.error);
         }
+      case generated.mpv_event_id.MPV_EVENT_PLAYBACK_RESTART:
+        if (!_playbackRestartController.isClosed) {
+          _playbackRestartController.add(null);
+        }
       case generated.mpv_event_id.MPV_EVENT_START_FILE:
         if (isPlayingStateChangeAllowed) {
           state
@@ -1889,7 +1902,16 @@ class NativePlayer extends PlatformPlayer {
 
   /// Calls mpv command passed as [args].
   /// Automatically freeds memory after command sending.
-  Future<void> command(List<String> args) {
+  Future<void> command(List<String> args) => _command(args).then(_logError);
+
+  /// Sends a command asynchronously and returns its libmpv status code.
+  /// Negative values indicate sending or execution failure.
+  Future<int> commandWithResult(List<String> args) {
+    throwIfDisposed();
+    return _command(args);
+  }
+
+  Future<int> _command(List<String> args) {
     final pointers = args.map((e) => e.toNativeUtf8()).toList();
     final arr = calloc<Pointer<Uint8>>(pointers.length + 1);
     for (int i = 0; i < args.length; i++) {
@@ -1905,7 +1927,7 @@ class NativePlayer extends PlatformPlayer {
       _requests.remove(requestNumber);
       completer.complete(immediate);
     }
-    return completer.future.then(_logError);
+    return completer.future;
   }
 
   /// Generated libmpv C API bindings.
